@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__playwright__browser_tabs",
+      "mcp__playwright__browser_mouse_click_xy",
+      "mcp__playwright__browser_mouse_drag_xy",
+      "mcp__playwright__browser_mouse_wheel",
+      "mcp__playwright__browser_press_key",
+      "mcp__playwright__browser_wait_for",
+      "mcp__playwright__browser_take_screenshot",
+      "Skill",
+      "Read(~/xingqu/**)",
+      "Read(~/.claude/skills/xingqu-*/**)",
+      "Edit(~/xingqu/state/*.md)",
+      "Edit(~/xingqu/prompts/defend-island-next.md)",
+      "Bash(date)",
+      "Bash(date *)",
+      "Bash(powershell -NoProfile -ExecutionPolicy Bypass -File ~/.claude/skills/xingqu-core-rules/scripts/shot.ps1)",
+      "Bash(powershell -NoProfile -ExecutionPolicy Bypass -File ~/.claude/skills/xingqu-core-rules/scripts/shot.ps1 *)",
+      "Bash(powershell -NoProfile -ExecutionPolicy Bypass -File ~/.claude/skills/xingqu-core-rules/scripts/zoom.ps1 *)",
+      "Bash(powershell -NoProfile -ExecutionPolicy Bypass -File ~/.claude/skills/xingqu-core-rules/scripts/schedule-once.ps1 *)"
+    ]
+  }
+}

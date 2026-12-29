@@ -7,6 +7,18 @@
 > ⚠️ **使用前須知：帳號風險自行承擔**
 > 多數網頁遊戲的使用條款禁止以程式或外掛代打，使用本技能**可能導致帳號被警告、停權或封號**。這是個人分享的自動化設定，不是官方工具，作者不對任何帳號損失負責。請確認你能接受這個風險再使用。
 
+## 兩個版本，擇一使用
+
+| | Chrome 版（本頁說明） | Edge 版 |
+|---|---|---|
+| 位置 | [`skills/`](skills/) | [`edge/`](edge/README.md) |
+| 執行方式 | 在 Claude 對話裡說「星曲」 | Windows 排程在背景跑，附控制面板與每日儀表板 |
+| 瀏覽器 | 你平常的 Chrome ＋ Claude in Chrome | 專用 Edge ＋ Playwright，要另外登入遊戲一次 |
+| 需要 | 可用 Skills 的 Claude | Windows、Claude Code、Node.js、Microsoft Edge |
+| 安裝 | 見下方說明 | 雙擊 `edge/安裝.cmd`，詳見 [SETUP.md](edge/SETUP.md) |
+
+兩版技能名稱相同，不要同時安裝在 Claude Code，也不要同時開著同一個角色。**以下內容都是 Chrome 版的說明。**
+
 ## 快速開始（拿到連結的人先看這裡）
 
 1. 準備好 Claude（可用 Skills）＋ **Claude in Chrome** 擴充功能，遊戲伺服器要是 **Cloud City**。→ [事前準備](#事前準備)

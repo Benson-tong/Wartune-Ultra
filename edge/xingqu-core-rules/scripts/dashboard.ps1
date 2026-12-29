@@ -60,7 +60,7 @@ function Read-LogEnds([string]$path, [int]$tailBytes = 524288) {
 }
 
 # 一份紀錄 -> 結果。Outcome：
-#   ok none wait partial fail（來自 STATUS）、done（正常結束但沒有 STATUS）
+#   ok none skip wait partial fail（來自 STATUS）、done（正常結束但沒有 STATUS）
 #   edge paused busy killed limit auth error aborted（沒有正常做完）
 function Read-RunLog($file) {
   $sig = '{0}|{1}' -f $file.Length, $file.LastWriteTimeUtc.Ticks
@@ -112,7 +112,7 @@ function Read-RunLog($file) {
     if ($res -and $res.is_error -and $o.Report -match $DashLimitPattern) { $o.Outcome = 'limit' }
     elseif ($res -and $res.is_error -and $o.Report -match $DashAuthPattern) { $o.Outcome = 'auth' }
     elseif ($exit -ne 0 -or -not $res -or $res.is_error) { $o.Outcome = 'error'; $o.Note = "結束代碼 $exit" }
-    elseif ($o.Status -and @('ok', 'none', 'wait', 'partial', 'fail') -contains [string]$o.Status.result) { $o.Outcome = [string]$o.Status.result }
+    elseif ($o.Status -and @('ok', 'none', 'skip', 'wait', 'partial', 'fail') -contains [string]$o.Status.result) { $o.Outcome = [string]$o.Status.result }
     else { $o.Outcome = 'done' }
   }
   if ($o.Status) {
@@ -124,12 +124,35 @@ function Read-RunLog($file) {
   return $o
 }
 
+# 從別處匯入的紀錄（例如舊的 Chrome 版對話），選填。格式：
+#   runs     [{ key, time, when, result, progress, note, attention, report }]  key 同面板項目
+#   overlays [{ log, status }]   替沒有 STATUS 行的紀錄補上狀態
+#   notes    [{ id, level, item, text, report }]   顯示在「需要注意」，直到標示已處理
+function Read-DashImport([string]$file) {
+  $o = @{ Runs = @(); Overlays = @{}; Notes = @() }
+  if (-not $file -or -not (Test-Path $file)) { return $o }
+  try { $j = Get-Content -Raw -Encoding UTF8 $file | ConvertFrom-Json } catch { return $o }
+  foreach ($x in @($j.runs | Where-Object { $_ })) {
+    $t = ConvertTo-DashTime $x.time
+    if ($null -eq $t) { continue }
+    $id = 'import-{0}-{1}' -f $x.key, $t.ToString('yyyyMMddHHmm')
+    $o.Runs += @{ Sig = ''; Path = $id; File = $id; Name = $id; Key = [string]$x.key; Start = $t; End = $t; When = [string]$x.when
+                  Outcome = [string]$x.result; Note = [string]$x.note; Progress = [string]$x.progress
+                  Attention = @($x.attention | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+                  Report = [string]$x.report; Status = $null; Denied = 0; SeqStop = ''; Waiting = $false }
+  }
+  foreach ($x in @($j.overlays | Where-Object { $_ })) { $o.Overlays[[string]$x.log] = $x.status }
+  $o.Notes = @($j.notes | Where-Object { $_ })
+  return $o
+}
+
 # 結果 -> 狀態文字、等級（good 完成、info 已執行、wait 等待、warn 留意、bad 沒做成）、要提醒的話
 function Get-OutcomeView($r) {
   switch ($r.Outcome) {
     'ok'      { return @{ Text = '完成'; Level = 'good'; Tell = '' } }
     'none'    { return @{ Text = '已無次數'; Level = 'good'; Tell = '' } }
     'done'    { return @{ Text = '已執行'; Level = 'info'; Tell = '' } }
+    'skip'    { return @{ Text = '未開放'; Level = 'off'; Tell = '' } }
     'wait'    { return @{ Text = '改排稍後'; Level = 'wait'; Tell = '' } }
     'partial' { return @{ Text = '部分完成'; Level = 'warn'; Tell = '只完成一部分' } }
     'fail'    { return @{ Text = '沒做成'; Level = 'bad'; Tell = '沒有做成' } }
@@ -151,7 +174,7 @@ function ConvertTo-DashTask($t) {
   $start = ([DateTimeOffset]::Parse([string]$trig.StartBoundary, [Globalization.CultureInfo]::InvariantCulture)).LocalDateTime
   $kind = 'once'; $hours = 0
   if ($trig.CimClass.CimClassName -eq 'MSFT_TaskDailyTrigger') { $kind = 'daily' }
-  elseif ($trig.Repetition -and $trig.Repetition.Interval) {
+  if ($trig.Repetition -and $trig.Repetition.Interval) {
     $kind = 'hourly'; $hours = [System.Xml.XmlConvert]::ToTimeSpan([string]$trig.Repetition.Interval).TotalHours
   }
   $key = ''
@@ -192,17 +215,28 @@ function New-DashRow([string]$key, [string]$state, [string]$level, [string]$note
 # 整個儀表板。
 #   $tasks    ConvertTo-DashTask 的結果        $running  執行中的紀錄（路徑 -> 工作名稱）
 #   $edge     ok / notab / closed             $paused   排程是否暫停
-#   $acks     已標示處理過的提醒（key -> 1）
-function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [string]$edge, [bool]$paused, $acks) {
+#   $acks     已標示處理過的提醒（key -> 1）  $importFile  匯入檔，可以不存在
+function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [string]$edge, [bool]$paused, $acks, [string]$importFile) {
   $day = Get-GameDayStart $now
   $tasks = @($tasks | Where-Object { $_ })
+  $import = Read-DashImport $importFile
   $runs = @()
   # 多讀前一天：每小時的巡邏與航海要看最近一次，不受 05:00 換日影響
   foreach ($f in (Get-ChildItem -Path $logDir -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
     if ($f.LastWriteTime -lt $day.AddDays(-1)) { continue }
     $r = Read-RunLog $f
-    if ($r -and $r.Start -le $now) { $runs += $r }
+    if (-not $r -or $r.Start -gt $now) { continue }
+    if ($r.Outcome -eq 'done' -and $import.Overlays.ContainsKey($r.File)) {
+      $r = $r.Clone()
+      $r.Status = $import.Overlays[$r.File]
+      $r.Outcome = [string]$r.Status.result
+      $r.Progress = [string]$r.Status.progress
+      if ($r.Status.note) { $r.Note = [string]$r.Status.note }
+    }
+    $runs += $r
   }
+  $runs += @($import.Runs | Where-Object { $_.Start -ge $day.AddDays(-1) -and $_.Start -le $now })
+  $runs = @($runs | Sort-Object { $_.Start })
   $rows = @()
   $att = New-Object System.Collections.ArrayList
   function Add-Att([string]$level, [string]$item, [string]$text, [string]$id, $run) {
@@ -226,6 +260,13 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
   elseif ($edge -eq 'notab') { Add-Att 'bad' '專用 Edge' '沒有遊戲分頁，排程到點也不會執行。請在裡面打開遊戲並登入' '' $null }
   if ($paused) { Add-Att 'warn' '排程' '目前暫停中，到點的項目會略過' '' $null }
   if ($enabled.Count -eq 0) { Add-Att 'warn' '排程' '沒有啟用中的排程' '' $null }
+
+  foreach ($x in $import.Notes) {
+    $lv = [string]$x.level
+    if (@('warn', 'bad') -notcontains $lv) { $lv = 'warn' }
+    $info = @{ Start = $null; End = $null; When = '匯入的紀錄'; Report = [string]$x.report }
+    Add-Att $lv ([string]$x.item) ([string]$x.text) "note|$($x.id)" $info
+  }
 
   # -- 星曲日常（一次跑 9 項）提早停止 --
   $seq = @($runs | Where-Object { $_.Key -eq 'all' -and $_.Start -ge $day }) | Select-Object -Last 1
@@ -260,6 +301,7 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
       if ($r.Outcome -eq 'done' -and -not $note) { $note = '沒有狀態摘要，請看回報內容' }
       elseif (-not $note) { $note = $v.Tell }
       $when = Format-DashTime $r.End $now
+      if ($r.When) { $when = $r.When }
       if ($next -and $v.Level -ne 'good') { $when += "，下次 $(Format-DashTime $next $now)" }
       $rows += New-DashRow $key $v.Text $v.Level $note $when $r
       Add-RunAtt $r $label

@@ -27,7 +27,7 @@ function New-ModePrompt([string]$skill, [string]$what) {
   return "先用 Skill 工具載入 xingqu-core-rules（用不帶 anthropic-skills: 前綴的本機版技能），依第 10 條做開工檢查；再用 Skill 工具載入 $skill，執行$what。" + $Common
 }
 
-# 秘銀巡邏：用「新增排程」排每 N 小時；輪與輪之間的現況寫在 state\mithril-patrol.md
+# 秘銀巡邏：用「新增排程」排每 50 分鐘或每 N 小時；輪與輪之間的現況寫在 state\mithril-patrol.md
 $MithrilPrompt = @"
 先用 Skill 工具載入 xingqu-core-rules（用不帶 anthropic-skills: 前綴的本機版技能），依第 10 條做開工檢查；再用 Skill 工具載入 xingqu-mode-mithril-mine，執行一輪「秘銀礦場巡邏」。
 巡邏由使用者的固定排程觸發，**不要自己排下一輪，也不要建立或修改任何排程**。
@@ -155,22 +155,26 @@ function Set-Pause([int]$minutes) {
 
 function Get-Label([string]$name) {
   if ($name -eq $ChainName) { return '秘銀巡邏鏈' }
-  if ($name -match '^(manual|daily|hourly)-([a-z]+)(-seq)?(-(\d+)h)?') {
+  if ($name -match '^(manual|daily|hourly)-([a-z]+)(-seq)?(-(\d+)([hm]))?') {
     $k = $Matches[2]
     if ($Items.Contains($k)) {
       $l = $Items[$k].Label
       if ($Matches[1] -eq 'daily') { return "$l（每日）" }
-      if ($Matches[1] -eq 'hourly') { return "$l（每 $($Matches[5]) 小時）" }
+      if ($Matches[1] -eq 'hourly') {
+        $unit = '小時'
+        if ($Matches[6] -eq 'm') { $unit = '分鐘' }
+        return "$l（每 $($Matches[5]) $unit）"
+      }
       return $l
     }
   }
   return $name
 }
 
-function Invoke-Schedule([string]$at, [string]$name, [string]$promptFile, [switch]$Daily, [switch]$Hourly, [int]$EveryHours = 1) {
+function Invoke-Schedule([string]$at, [string]$name, [string]$promptFile, [switch]$Daily, [switch]$Hourly, [int]$EveryMinutes = 60) {
   $p = @{ At = $at; Name = $name; PromptFile = $promptFile }
   if ($Daily) { $p.Daily = $true }
-  if ($Hourly) { $p.Hourly = $true; $p.EveryHours = $EveryHours }
+  if ($Hourly) { $p.Hourly = $true; $p.EveryMinutes = $EveryMinutes }
   & (Join-Path $Scripts 'schedule-once.ps1') @p | Out-Null
 }
 
@@ -418,8 +422,8 @@ $cbItem.Width = Px 160
 $cbItem.Margin = New-Object System.Windows.Forms.Padding((Px 3), (Px 8), (Px 3), (Px 3))
 foreach ($k in $Items.Keys) { [void]$cbItem.Items.Add($Items[$k].Label) }
 $cbItem.SelectedIndex = 0
-# 頻率：每日（在選的時間）或每 N 小時（從選的時間起算）
-$Freqs = [ordered]@{ '每日' = 0; '每 1 小時' = 1; '每 2 小時' = 2; '每 3 小時' = 3; '每 4 小時' = 4; '每 6 小時' = 6; '每 8 小時' = 8; '每 12 小時' = 12 }
+# 頻率：每日（在選的時間）或每 N 分鐘／小時（從選的時間起算）；值是分鐘
+$Freqs = [ordered]@{ '每日' = 0; '每 50 分鐘' = 50; '每 1 小時' = 60; '每 2 小時' = 120; '每 3 小時' = 180; '每 4 小時' = 240; '每 6 小時' = 360; '每 8 小時' = 480; '每 12 小時' = 720 }
 $cbFreq = New-Object System.Windows.Forms.ComboBox
 $cbFreq.DropDownStyle = 'DropDownList'
 $cbFreq.Width = Px 100
@@ -559,7 +563,7 @@ function Set-Status($lbl, [string]$text, $color) {
 }
 $script:TasksSig = $null
 $script:RunsSig = $null
-$script:EdgeState = 'closed'
+$script:EdgeState = 'ok'   # 第一次檢查前不誤報
 $script:DashTasks = @()
 function Update-Env {
   $tabs = $null
@@ -599,10 +603,11 @@ function Update-Tasks {
     $trig = $t.Triggers | Select-Object -First 1
     $kind = '單次'
     if ($trig -and $trig.CimClass.CimClassName -eq 'MSFT_TaskDailyTrigger') { $kind = '每日' }
-    elseif ($trig -and $trig.Repetition -and $trig.Repetition.Interval) {
+    if ($trig -and $trig.Repetition -and $trig.Repetition.Interval) {
       try {
         $h = [System.Xml.XmlConvert]::ToTimeSpan([string]$trig.Repetition.Interval).TotalHours
         $kind = '每 {0} 小時' -f [math]::Round($h, 1)
+        if ($h -ne [math]::Floor($h)) { $kind = '每 {0} 分鐘' -f [math]::Round($h * 60) }
       } catch { $kind = '重複' }
     }
     $next = '-'
@@ -704,6 +709,7 @@ function Update-LogView {
 
 # ---- 儀表板 ----
 $AckFile = Join-Path $StateDir 'dashboard-ack.json'
+$ImportFile = Join-Path $StateDir 'dashboard-import.json'   # 選填：從別處匯入的紀錄
 $script:DashData = $null
 $script:DashSig = $null
 $script:DashFilling = $false
@@ -718,7 +724,7 @@ function Update-Dash {
   $running = @{}
   foreach ($r in @(Get-Runs)) { $running[[string]$r.log] = [string]$r.name }
   try {
-    $d = Get-DashboardData (Get-Date) $LogDir $script:DashTasks $running $script:EdgeState ($null -ne (Get-PauseState)) (Get-DashAcks $AckFile)
+    $d = Get-DashboardData (Get-Date) $LogDir $script:DashTasks $running $script:EdgeState ($null -ne (Get-PauseState)) (Get-DashAcks $AckFile) $ImportFile
   } catch {
     Set-Status $lblDash "儀表板讀取失敗：$($_.Exception.Message)" $DashColor.bad
     return
@@ -779,7 +785,8 @@ function Show-DashReport([string]$title, [string]$note, $run) {
   $text = $title + "`r`n"
   if ($note) { $text += $note + "`r`n" }
   if ($run) {
-    $text += '執行時間：{0} → {1}' -f $run.Start.ToString('MM-dd HH:mm'), $run.End.ToString('HH:mm')
+    if ($run.When) { $text += "時間：$($run.When)" }
+    else { $text += '執行時間：{0} → {1}' -f $run.Start.ToString('MM-dd HH:mm'), $run.End.ToString('HH:mm') }
     $text += "`r`n`r`n"
     if ($run.Report) { $text += ($run.Report -replace "(?<!`r)`n", "`r`n") } else { $text += '（這次沒有留下回報，過程請看「控制」分頁的紀錄）' }
   } else { $text += "`r`n（沒有對應的執行紀錄）" }
@@ -911,14 +918,23 @@ $btnAdd.Add_Click({
       $f = Save-RunPrompt $key $name
       Invoke-Schedule ((Get-Date).ToString('yyyy-MM-dd') + ' ' + $hhmm) $name $f -Daily
     } else {
-      # 第一次執行：選的時間；已經過了就往後加 N 小時，直到未來
       $now = Get-Date
       $at = $now.Date.AddHours($dtp.Value.Hour).AddMinutes($dtp.Value.Minute)
-      while ($at -le $now.AddMinutes(1)) { $at = $at.AddHours($every) }
-      $name = 'hourly-{0}-{1}h-{2}' -f $key, $every, $dtp.Value.ToString('HHmm')
-      if (-not (Confirm-Box ("「{0}」從 {1} 起每 {2} 小時執行一次？" -f $Items[$key].Label, $at.ToString('MM-dd HH:mm'), $every))) { return }
+      if ($every % 60 -eq 0) {
+        # 第一次執行：選的時間；已經過了就往後加，直到未來
+        while ($at -le $now.AddMinutes(1)) { $at = $at.AddMinutes($every) }
+        $size = '{0}h' -f ($every / 60)
+        $ask = '「{0}」從 {1} 起每 {2} 小時執行一次？' -f $Items[$key].Label, $at.ToString('MM-dd HH:mm'), ($every / 60)
+      } else {
+        # 50 分鐘除不盡一天：每天從選的時間重新起算，時間表每天相同
+        $size = "${every}m"
+        $ask = '「{0}」每天從 {1} 起每 {2} 分鐘執行一次（每天同樣的時間）？' -f $Items[$key].Label, $hhmm, $every
+        if ($key -eq 'mithril') { $ask += "`n`n建議從 06:05 起算，可以避開 05:30～06:00 的英靈島自動戰鬥。" }
+      }
+      $name = 'hourly-{0}-{1}-{2}' -f $key, $size, $dtp.Value.ToString('HHmm')
+      if (-not (Confirm-Box $ask)) { return }
       $f = Save-RunPrompt $key $name
-      Invoke-Schedule $at.ToString('yyyy-MM-dd HH:mm') $name $f -Hourly -EveryHours $every
+      Invoke-Schedule $at.ToString('yyyy-MM-dd HH:mm') $name $f -Hourly -EveryMinutes $every
     }
   } catch { Show-Error "建立排程失敗：$($_.Exception.Message)" }
   Update-Tasks

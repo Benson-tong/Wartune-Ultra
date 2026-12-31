@@ -59,8 +59,36 @@ function Read-LogEnds([string]$path, [int]$tailBytes = 524288) {
   } finally { $fs.Close() }
 }
 
+# attention 的每一件是一句話，或 { item, text }（這件事屬於別的項目時）
+function ConvertTo-DashNotes($list) {
+  foreach ($a in @($list)) {
+    if ($null -eq $a) { continue }
+    $item = ''; $text = [string]$a
+    if ($a -isnot [string]) { $item = ([string]$a.item).Trim(); $text = [string]$a.text }
+    $text = $text.Trim()
+    if ($item -eq '英靈島') { $item = Get-DashLabel 'spirit' }
+    if ($text) { @{ Item = $item; Text = $text } }
+  }
+}
+
+# 今天看到的英靈島 X/60（X＝已完成，只增不減，取最大；同數取最早看到的）。
+# 英靈島那一輪開打就結束，打完的次數要靠之後的項目看到。
+function Get-SpiritSeen($runs, [datetime]$day) {
+  $best = $null
+  foreach ($r in $runs) {
+    if ($r.Start -lt $day) { continue }
+    $text = ''
+    if ($r.Status -and $r.Status.spirit) { $text = [string]$r.Status.spirit }
+    elseif ($r.Key -eq 'spirit') { $text = [string]$r.Progress }
+    if ($text -notmatch '^\s*(\d+)\s*/\s*60\s*$') { continue }
+    $n = [int]$Matches[1]
+    if (-not $best -or $n -gt $best.Count) { $best = @{ Count = $n; Run = $r } }
+  }
+  return $best
+}
+
 # 一份紀錄 -> 結果。Outcome：
-#   ok none skip wait partial fail（來自 STATUS）、done（正常結束但沒有 STATUS）
+#   ok started none skip wait partial fail（來自 STATUS；started 只有英靈島用）、done（正常結束但沒有 STATUS）
 #   edge paused busy killed limit auth error aborted（沒有正常做完）
 function Read-RunLog($file) {
   $sig = '{0}|{1}' -f $file.Length, $file.LastWriteTimeUtc.Ticks
@@ -112,13 +140,13 @@ function Read-RunLog($file) {
     if ($res -and $res.is_error -and $o.Report -match $DashLimitPattern) { $o.Outcome = 'limit' }
     elseif ($res -and $res.is_error -and $o.Report -match $DashAuthPattern) { $o.Outcome = 'auth' }
     elseif ($exit -ne 0 -or -not $res -or $res.is_error) { $o.Outcome = 'error'; $o.Note = "結束代碼 $exit" }
-    elseif ($o.Status -and @('ok', 'none', 'skip', 'wait', 'partial', 'fail') -contains [string]$o.Status.result) { $o.Outcome = [string]$o.Status.result }
+    elseif ($o.Status -and @('ok', 'started', 'none', 'skip', 'wait', 'partial', 'fail') -contains [string]$o.Status.result) { $o.Outcome = [string]$o.Status.result }
     else { $o.Outcome = 'done' }
   }
   if ($o.Status) {
     if ($o.Status.note) { $o.Note = [string]$o.Status.note }
     $o.Progress = [string]$o.Status.progress
-    $o.Attention = @($o.Status.attention | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    $o.Attention = @(ConvertTo-DashNotes $o.Status.attention)
   }
   $script:DashCache[$file.FullName] = $o
   return $o
@@ -126,7 +154,7 @@ function Read-RunLog($file) {
 
 # 從別處匯入的紀錄（例如舊的 Chrome 版對話），選填。格式：
 #   runs     [{ key, time, when, result, progress, note, attention, report }]  key 同面板項目
-#   overlays [{ log, status }]   替沒有 STATUS 行的紀錄補上狀態
+#   overlays [{ log, status }]   替沒有 STATUS 行的紀錄補上狀態，或更正寫錯的狀態
 #   notes    [{ id, level, item, text, report }]   顯示在「需要注意」，直到標示已處理
 function Read-DashImport([string]$file) {
   $o = @{ Runs = @(); Overlays = @{}; Notes = @() }
@@ -138,7 +166,7 @@ function Read-DashImport([string]$file) {
     $id = 'import-{0}-{1}' -f $x.key, $t.ToString('yyyyMMddHHmm')
     $o.Runs += @{ Sig = ''; Path = $id; File = $id; Name = $id; Key = [string]$x.key; Start = $t; End = $t; When = [string]$x.when
                   Outcome = [string]$x.result; Note = [string]$x.note; Progress = [string]$x.progress
-                  Attention = @($x.attention | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+                  Attention = @(ConvertTo-DashNotes $x.attention)
                   Report = [string]$x.report; Status = $null; Denied = 0; SeqStop = ''; Waiting = $false }
   }
   foreach ($x in @($j.overlays | Where-Object { $_ })) { $o.Overlays[[string]$x.log] = $x.status }
@@ -150,6 +178,7 @@ function Read-DashImport([string]$file) {
 function Get-OutcomeView($r) {
   switch ($r.Outcome) {
     'ok'      { return @{ Text = '完成'; Level = 'good'; Tell = '' } }
+    'started' { return @{ Text = '進行中'; Level = 'wait'; Tell = '' } }
     'none'    { return @{ Text = '已無次數'; Level = 'good'; Tell = '' } }
     'done'    { return @{ Text = '已執行'; Level = 'info'; Tell = '' } }
     'skip'    { return @{ Text = '未開放'; Level = 'off'; Tell = '' } }
@@ -226,12 +255,13 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
     if ($f.LastWriteTime -lt $day.AddDays(-1)) { continue }
     $r = Read-RunLog $f
     if (-not $r -or $r.Start -gt $now) { continue }
-    if ($r.Outcome -eq 'done' -and $import.Overlays.ContainsKey($r.File)) {
+    if ($import.Overlays.ContainsKey($r.File)) {
       $r = $r.Clone()
       $r.Status = $import.Overlays[$r.File]
       $r.Outcome = [string]$r.Status.result
       $r.Progress = [string]$r.Status.progress
       if ($r.Status.note) { $r.Note = [string]$r.Status.note }
+      $r.Attention = @(ConvertTo-DashNotes $r.Status.attention)
     }
     $runs += $r
   }
@@ -251,7 +281,11 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
       if ($r.Denied -gt 0) { $text += "（有 $($r.Denied) 個動作被權限擋下）" }
       Add-Att $v.Level $label $text "$($r.File)|outcome" $r
     }
-    foreach ($a in $r.Attention) { Add-Att 'warn' $label $a "$($r.File)|$a" $r }
+    foreach ($a in $r.Attention) {
+      $item = $label; $text = $a.Text
+      if ($a.Item -and $a.Item -ne $label) { $item = $a.Item; $text += "（由$($label)回報）" }
+      Add-Att 'warn' $item $text "$($r.File)|$($a.Text)" $r
+    }
   }
 
   # -- 系統 --
@@ -293,7 +327,34 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
     # 做完過就算做完；之後再跑一次只會是「已無次數」
     $r = $mine | Where-Object { $_.Outcome -eq 'ok' } | Select-Object -Last 1
     if (-not $r) { $r = $mine | Where-Object { $_.Outcome -eq 'none' } | Select-Object -Last 1 }
+    if (-not $r) { $r = $mine | Where-Object { $_.Outcome -eq 'started' } | Select-Object -Last 1 }
     if (-not $r) { $r = $mine | Select-Object -Last 1 }
+    if ($key -eq 'spirit') {
+      $seen = Get-SpiritSeen $runs $day
+      if ($seen) { $by = "$(Format-DashTime $seen.Run.Start $now) 的$(Get-DashLabel $seen.Run.Key)" }
+      if ($seen -and $seen.Count -ge 60) {
+        $done++
+        $note = '60/60'
+        if ($seen.Run.Key -ne 'spirit') { $note += "　由 $by 確認" }
+        $show = $seen.Run
+        if ($r) { $show = $r; foreach ($a in $r.Attention) { Add-Att 'warn' $label $a.Text "$($r.File)|$($a.Text)" $r } }
+        $rows += New-DashRow $key '完成' 'good' $note (Format-DashTime $seen.Run.Start $now) $show
+        continue
+      }
+      if ($r -and @('ok', 'started') -contains $r.Outcome) {
+        $r = $r.Clone()
+        $state = '進行中'; $level = 'wait'; $note = $r.Note
+        if ($seen -and $seen.Run.Key -ne 'spirit' -and $seen.Run.Start -gt $r.Start) {
+          $state = '部分完成'; $level = 'warn'; $note = "$($seen.Count)/60　由 $by 看到，還沒打滿"
+          Add-Att 'warn' $label "只打到 $($seen.Count)/60（由 $by 看到），要打滿請再執行一次" "$($r.File)|short" $r
+        } elseif (($now - $r.End).TotalMinutes -gt 35) {
+          $state = '已開打，未確認'; $level = 'info'; $note = '還沒有項目看到打完的次數'
+        }
+        $rows += New-DashRow $key $state $level $note (Format-DashTime $r.End $now) $r
+        Add-RunAtt $r $label
+        continue
+      }
+    }
     if ($r) {
       $v = Get-OutcomeView $r
       if ($v.Level -eq 'good') { $done++ }

@@ -867,7 +867,7 @@ function Show-DashReport([string]$title, [string]$note, $run) {
 $SettingsFile = Join-Path $env:USERPROFILE 'xingqu\config\settings.json'
 $CampaignTemples = @('風暴神殿', '裏斯神廟')   # 英靈戰役的兩個神殿，各 56 關
 function Get-Settings {
-  $o = @{ browser = 'edge'; character = ''; server = ''; heroAllowList = @(); campaignTemple = ''; campaignStage = 0; campaignStamina = 90; mithrilModel = 'sonnet'; defaultModel = 'default' }
+  $o = @{ browser = 'edge'; character = ''; server = ''; heroAllowList = @(); campaignTemple = ''; campaignStage = 0; campaignStamina = 90; campaignUseToken = $true; mithrilModel = 'sonnet'; defaultModel = 'default' }
   if (Test-Path $SettingsFile) {
     try {
       $j = Get-Content -Raw -Encoding UTF8 $SettingsFile | ConvertFrom-Json
@@ -879,6 +879,7 @@ function Get-Settings {
       $n = 0
       if ([int]::TryParse([string]$j.campaignStage, [ref]$n) -and $n -ge 1 -and $n -le 56) { $o.campaignStage = $n }
       if ([int]::TryParse([string]$j.campaignStamina, [ref]$n) -and $n -ge 1 -and $n -le 200) { $o.campaignStamina = $n }
+      if ($null -ne $j.campaignUseToken) { $o.campaignUseToken = ([string]$j.campaignUseToken -ne 'False') }   # 沒寫過就當作要補
       if ($j.mithrilModel) { $o.mithrilModel = [string]$j.mithrilModel }
       if ($j.defaultModel) { $o.defaultModel = [string]$j.defaultModel }
     } catch {}
@@ -887,7 +888,11 @@ function Get-Settings {
 }
 function Save-Settings($o) {
   New-Item -ItemType Directory -Force -Path (Split-Path $SettingsFile) | Out-Null
-  $obj = [ordered]@{ browser = $o.browser; character = $o.character; server = $o.server; heroAllowList = @($o.heroAllowList); campaignTemple = $o.campaignTemple; campaignStage = $o.campaignStage; campaignStamina = $o.campaignStamina; mithrilModel = $o.mithrilModel; defaultModel = $o.defaultModel }
+  $obj = [ordered]@{ browser = $o.browser; character = $o.character; server = $o.server; heroAllowList = @($o.heroAllowList); campaignTemple = $o.campaignTemple; campaignStage = $o.campaignStage; campaignStamina = $o.campaignStamina; campaignUseToken = [bool]$o.campaignUseToken; mithrilModel = $o.mithrilModel; defaultModel = $o.defaultModel }
+  # 保留這一版不認識的欄位（較新版本寫的設定），避免存檔時清掉
+  if (Test-Path $SettingsFile) {
+    try { foreach ($q in (Get-Content -Raw -Encoding UTF8 $SettingsFile | ConvertFrom-Json).PSObject.Properties) { if (-not $obj.Contains($q.Name)) { $obj[$q.Name] = $q.Value } } } catch {}
+  }
   [IO.File]::WriteAllText($SettingsFile, ($obj | ConvertTo-Json -Depth 3), (New-Object Text.UTF8Encoding($false)))
 }
 function Show-SettingsDialog {
@@ -900,8 +905,8 @@ function Show-SettingsDialog {
   $d.MaximizeBox = $false
   $d.MinimizeBox = $false
   $d.StartPosition = 'CenterParent'
-  $d.ClientSize = New-Object System.Drawing.Size((Px 560), (Px 740))
-  $t = New-Table 1 20
+  $d.ClientSize = New-Object System.Drawing.Size((Px 560), (Px 770))
+  $t = New-Table 1 21
   $t.Padding = New-Object System.Windows.Forms.Padding((Px 14))
   $d.Controls.Add($t)
   function New-Lbl([string]$text, [bool]$hint = $false) {
@@ -946,6 +951,9 @@ function Show-SettingsDialog {
   $numStage = New-Num 1 56 $s.campaignStage
   $numStam = New-Num 1 200 $s.campaignStamina
   $fCamp.Controls.AddRange(@($cbTemple, (New-Word '第'), $numStage, (New-Word '關，每次體力'), $numStam))
+  $chkToken = New-Object System.Windows.Forms.CheckBox
+  $chkToken.Text = '收益次數不夠時，用背包裡的「古戰場討伐令」補（1 個補 1 次）'
+  $chkToken.Dock = 'Fill'; $chkToken.Checked = [bool]$s.campaignUseToken
   # 模型：顯示文字 -> claude --model 的值（default = 不指定，用帳號預設）
   $ModelChoices = [ordered]@{ '預設（帳號預設模型）' = 'default'; 'Sonnet（較省）' = 'sonnet'; 'Opus（較強、較耗用量）' = 'opus'; 'Haiku（最省，可能不夠穩）' = 'haiku' }
   function New-ModelBox([string]$value) {
@@ -974,7 +982,8 @@ function Show-SettingsDialog {
   Add-Row $t (New-Lbl '戰力略高於你時仍允許挑戰的玩家，名字要完全一致。沒填：只打戰力比你低的對手。' $true) 'Absolute' (Px 40)
   Add-Row $t (New-Lbl '英靈戰役') 'Absolute' (Px 28)
   Add-Row $t $fCamp 'Absolute' (Px 36)
-  Add-Row $t (New-Lbl '只掃蕩已通關的關卡，次數不夠用討伐令補，不花鑽石。秘銀巡邏後體力夠就打。' $true) 'Absolute' (Px 26)
+  Add-Row $t $chkToken 'Absolute' (Px 30)
+  Add-Row $t (New-Lbl '只掃蕩已通關的關卡，不花鑽石、不用藥水。秘銀巡邏後體力夠就打；不設定就不打。' $true) 'Absolute' (Px 26)
   Add-Row $t (New-Lbl '秘銀巡邏使用的模型') 'Absolute' (Px 28)
   Add-Row $t $cbMithril 'Absolute' (Px 32)
   Add-Row $t (New-Lbl '其他項目使用的模型') 'Absolute' (Px 28)
@@ -999,6 +1008,7 @@ function Show-SettingsDialog {
       campaignTemple  = ''
       campaignStage   = 0
       campaignStamina = [int]$numStam.Value
+      campaignUseToken = $chkToken.Checked
       mithrilModel  = @($ModelChoices.Values)[$cbMithril.SelectedIndex]
       defaultModel  = @($ModelChoices.Values)[$cbDefault.SelectedIndex]
     }

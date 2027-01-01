@@ -462,13 +462,17 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
   elseif ($last) {
     $o = Get-OutcomeView $last
     $state = $o.Text; $level = $o.Level
-    if ($last.Key -eq 'mithril') { $state = '完成'; $level = 'good'; if (@($last.Attention | Where-Object { $_.Item -eq (Get-DashLabel 'campaign') }).Count -gt 0) { $state = '沒做成'; $level = 'bad' } elseif ([string]$last.Status.sweeps -notmatch '^[1-9]') { $state = '不用打' } }
+    if ($last.Key -eq 'mithril') { $state = '完成'; $level = 'good'; if (@($last.Attention | Where-Object { $_.Item -eq (Get-DashLabel 'campaign') }).Count -gt 0) { if ([string]$last.Status.sweeps -match '^[1-9]') { $state = '部分完成'; $level = 'warn' } else { $state = '沒做成'; $level = 'bad' } } elseif ([string]$last.Status.sweeps -notmatch '^[1-9]') { $state = '不用打' } }
     elseif ($last.Outcome -eq 'none') { $state = '不用打' }
     $sum = 0
     foreach ($x in $campDone) { $n = 0; if ($x.Start -ge $day -and $x.Status -and [int]::TryParse([string]$x.Status.sweeps, [ref]$n)) { $sum += $n } }
     $bits = @("$todayWord 掃蕩 $sum 次")
     if ($last.Status -and $last.Status.stamina) { $bits += "體力 $($last.Status.stamina)" }
     if ($last.Status -and $null -ne $last.Status.left) { $bits += "收益次數剩 $($last.Status.left)" }
+    # 古戰場討伐令：合計今天用的，剩餘數量看最近一次有讀到的
+    $used = 0; $have = $null
+    foreach ($x in $campDone) { if (-not $x.Status) { continue }; $n = 0; if ($x.Start -ge $day -and [int]::TryParse([string]$x.Status.tokensUsed, [ref]$n)) { $used += $n }; if ([int]::TryParse([string]$x.Status.tokens, [ref]$n)) { $have = $n } }
+    if ($used -gt 0 -or $null -ne $have) { $word = "討伐令用 $used 個"; if ($null -ne $have) { $word += "、剩 $have 個" }; $bits += $word }
     if ($last.Key -eq 'campaign') { if ($last.Note) { $bits += $last.Note } elseif ($o.Tell) { $bits += $o.Tell } }
     $rows += New-DashRow 'campaign' $state $level ($bits -join '　') ('檢查 ' + (Format-DashTime $last.End $ref)) $last
     # 巡邏的提醒已經在秘銀巡邏那段列過

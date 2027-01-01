@@ -186,4 +186,4 @@ if ($exists -and $info -match '9222' -and $info -match 'vision' -and $info -like
   Write-Output 'Playwright MCP: registered'
 }
 $ErrorActionPreference = 'Stop'
-Write-Output 'Done. Next: open Xingqu Panel on the desktop, press the Edge button and log in to the game.'
+Write-Output 'Done. Next: open Xingqu Panel on the desktop, press the button that opens the dedicated browser (Edge by default, Chrome can be chosen in the settings) and log in to the game.'

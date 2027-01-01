@@ -1,6 +1,6 @@
 ---
 name: "xingqu-auto-play"
-description: "使用者說「星曲」時，在 Edge（Claude Code＋Playwright MCP）的 Wartune Ultra 依預設順序呼叫各子技能代打單人競技、英靈競技、祕境、地下迷宮、紫晶礦場、守衛遠征、徵收、觀星、外城打怪，最後彙整回報；也可指定單一或多個項目執行。"
+description: "使用者說「星曲」時，在專用瀏覽器（Claude Code＋Playwright MCP）的 Wartune Ultra 依預設順序呼叫各子技能代打單人競技、英靈競技、祕境、地下迷宮、紫晶礦場、守衛遠征、徵收、觀星、外城打怪，最後彙整回報；也可指定單一或多個項目執行。"
 ---
 
 # 星曲：主流程（派工）
@@ -29,4 +29,4 @@ description: "使用者說「星曲」時，在 Edge（Claude Code＋Playwright 
 | 8 | 觀星 | xingqu-mode-stargaze | 外城 |
 | 9 | 外城打怪 | xingqu-mode-outer | 外城 |
 
-不在這 9 項裡的（英靈島、保衛英靈島、秘銀礦場、世界BOSS、航海奇遇）是獨立技能，使用者另外指名或排程才做。新項目先做成獨立子技能，穩定且使用者同意後才加進上表。
+不在這 9 項裡的（英靈島、保衛英靈島、秘銀礦場、世界BOSS、航海奇遇、英靈戰役）是獨立技能，使用者另外指名或排程才做。新項目先做成獨立子技能，穩定且使用者同意後才加進上表。

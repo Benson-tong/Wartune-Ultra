@@ -114,7 +114,7 @@ function Get-RunLock($w, [bool]$canPause) {
   } finally { Remove-Item $mark -Force -ErrorAction SilentlyContinue }
 }
 
-# True when the dedicated Edge (CDP port 9222) has a game tab open.
+# True when the dedicated browser (Edge or Chrome, CDP port 9222) has a game tab open.
 function Test-GameTab {
   for ($i = 0; $i -lt 2; $i++) {
     try {
@@ -150,7 +150,7 @@ function Invoke-Claude([string]$promptPath, [string]$runName, [string]$note, [bo
     if (-not $lock) { return @{ Code = -2; Result = ''; Log = $log; Skipped = $true } }
     if (-not $claudeCmd) { Write-Line $w 'ERROR: claude not found in PATH'; return @{ Code = 1; Result = 'claude not found'; Log = $log; Skipped = $false } }
     if (-not (Test-GameTab)) {
-      Write-Line $w 'EDGE: the dedicated Edge is not open or has no game tab. Claude was not started (no usage). Open it from the panel and enter the game.'
+      Write-Line $w 'BROWSER: the dedicated browser is not open or has no game tab. Claude was not started (no usage). Open it from the panel and enter the game.'
       return @{ Code = -3; Result = ''; Log = $log; Skipped = $true }
     }
     $cliArgs = @('-p', 'Follow the instructions given on stdin exactly.', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk')

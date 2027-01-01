@@ -13,8 +13,8 @@
 |---|---|---|
 | 位置 | [`skills/`](skills/) | [`edge/`](edge/README.md) |
 | 執行方式 | 在 Claude 對話裡說「星曲」 | Windows 排程在背景跑，附控制面板與每日儀表板 |
-| 瀏覽器 | 你平常的 Chrome ＋ Claude in Chrome | 專用 Edge ＋ Playwright，要另外登入遊戲一次 |
-| 需要 | 可用 Skills 的 Claude | Windows、Claude Code、Node.js、Microsoft Edge |
+| 瀏覽器 | 你平常的 Chrome ＋ Claude in Chrome | 專用 Edge 或 Chrome 視窗 ＋ Playwright，要另外登入遊戲一次 |
+| 需要 | 可用 Skills 的 Claude | Windows、Claude Code、Node.js、Microsoft Edge（或 Google Chrome） |
 | 安裝 | 見下方說明 | 雙擊 `edge/安裝.cmd`，詳見 [SETUP.md](edge/SETUP.md) |
 
 兩版技能名稱相同，不要同時安裝在 Claude Code，也不要同時開著同一個角色。**以下內容都是 Chrome 版的說明。**

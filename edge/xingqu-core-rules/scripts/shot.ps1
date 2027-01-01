@@ -1,4 +1,4 @@
-# Takes a screenshot of the game tab straight from Edge over CDP, without a
+# Takes a screenshot of the game tab straight from the dedicated browser over CDP, without a
 # clip rectangle. (Playwright's browser_take_screenshot always passes a clip,
 # which makes headed Chromium re-emulate the view and flicker.)
 # The image is resized to the page's CSS size, so a position in the image is

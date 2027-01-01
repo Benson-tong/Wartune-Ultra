@@ -1,4 +1,4 @@
-﻿# 星曲 skills 解除安裝：移除 install.ps1 / start-edge.ps1 建立的東西。
+﻿# 星曲 skills 解除安裝：移除 install.ps1 / start-browser.ps1 建立的東西。
 # 不會移除 Node.js 與 Claude Code（其他程式也會用到）。
 $ErrorActionPreference = 'Continue'
 
@@ -20,10 +20,13 @@ Write-Output '會移除：星曲 skill、排程工作、桌面捷徑、Claude Co
 Write-Output '不會移除：Node.js、Claude Code。'
 if (-not (Ask-YesNo '確定要解除安裝嗎？')) { Write-Output '已取消。'; exit 0 }
 $delData = Ask-YesNo '要一併刪除執行紀錄、截圖與設定嗎？（%USERPROFILE%\xingqu 整個資料夾）'
-$delEdge = Ask-YesNo '要一併刪除專用 Edge 設定檔嗎？（會清掉遊戲登入狀態，之後要重新登入）'
+$delProfile = Ask-YesNo '要一併刪除專用瀏覽器（Edge／Chrome）的設定檔嗎？（會清掉遊戲登入狀態，之後要重新登入）'
 
 $stateDir = Join-Path $env:USERPROFILE 'xingqu\state'
-$edgeData = Join-Path $env:LOCALAPPDATA 'xingqu-edge'
+$browsers = @(
+  @{ Exe = 'msedge.exe'; Data = (Join-Path $env:LOCALAPPDATA 'xingqu-edge') },
+  @{ Exe = 'chrome.exe'; Data = (Join-Path $env:LOCALAPPDATA 'xingqu-chrome') }
+)
 
 # 1. 停止正在執行的工作與控制面板
 foreach ($f in (Get-ChildItem -Path (Join-Path $stateDir 'running') -Filter '*.json' -ErrorAction SilentlyContinue)) {
@@ -50,15 +53,19 @@ try {
 } catch {}
 Write-Output ("[2/6] 已刪除排程工作 {0} 個" -f $tasks.Count)
 
-# 3. 專用 Edge（關閉；選擇刪除時一併刪設定檔）
-Stop-ByCommandLine 'msedge.exe' "*$edgeData*"
+# 3. 專用瀏覽器（關閉；選擇刪除時一併刪設定檔）。只認星曲自己的設定檔資料夾，不動平常用的視窗
+foreach ($x in $browsers) { Stop-ByCommandLine $x.Exe "*--user-data-dir=*$($x.Data)*" }
 Start-Sleep -Seconds 2
-if ($delEdge -and (Test-Path $edgeData)) {
-  Remove-Item -Recurse -Force $edgeData -ErrorAction SilentlyContinue
-  if (Test-Path $edgeData) { Write-Output ('[3/6] 專用 Edge 設定檔有部分檔案無法刪除（可能還在使用中），請稍後手動刪除：' + $edgeData) }
-  else { Write-Output '[3/6] 已關閉並刪除專用 Edge 設定檔' }
+if ($delProfile) {
+  $left = @()
+  foreach ($x in $browsers) {
+    if (Test-Path $x.Data) { Remove-Item -Recurse -Force $x.Data -ErrorAction SilentlyContinue }
+    if (Test-Path $x.Data) { $left += $x.Data }
+  }
+  if ($left.Count -gt 0) { Write-Output ('[3/6] 專用瀏覽器設定檔有部分檔案無法刪除（可能還在使用中），請稍後手動刪除：' + ($left -join '、')) }
+  else { Write-Output '[3/6] 已關閉專用瀏覽器並刪除設定檔' }
 } else {
-  Write-Output '[3/6] 已關閉專用 Edge（設定檔保留）'
+  Write-Output '[3/6] 已關閉專用瀏覽器（設定檔保留）'
 }
 
 # 4. Claude Code 裡的 Playwright 設定（只移除星曲用的那一組：連 9222）

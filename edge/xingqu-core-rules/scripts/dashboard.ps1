@@ -1,5 +1,5 @@
 ﻿# 儀表板的資料：讀執行紀錄與排程，判斷每個項目今天的狀況、有沒有要注意的事。
-# 只有資料、沒有介面；由 panel.ps1 載入（需要它先定義的 $Items、$AllKeys）。
+# 只有資料、沒有介面；由 panel.ps1 載入（需要它先定義的 $Items、$AllKeys、$script:BrowserName）。
 # 每次執行的結果來自回報最後一行「STATUS: {json}」（格式見 xingqu-core-rules「回報」）。
 # 沒有那一行的舊紀錄只能看出有沒有正常結束，顯示為「已執行」。
 
@@ -118,7 +118,7 @@ function Read-RunLog($file) {
       $m = $Matches[1]
       if ($m -match '^END: exit code (-?\d+)') { $exit = [int]$Matches[1] }
       elseif ($m -like 'WAIT:*' -or $m -like 'YIELD:*') { $o.Waiting = $true }
-      elseif ($m -like 'EDGE:*') { $o.Outcome = 'edge' }
+      elseif ($m -like 'BROWSER:*' -or $m -like 'EDGE:*') { $o.Outcome = 'edge' }
       elseif ($m -like 'PAUSED*') { $o.Outcome = 'paused' }
       elseif ($m -like 'BUSY:*') { $o.Outcome = 'busy' }
       elseif ($m -like 'WATCHDOG:*') { $o.Outcome = 'killed' }
@@ -185,7 +185,7 @@ function Get-OutcomeView($r) {
     'wait'    { return @{ Text = '改排稍後'; Level = 'wait'; Tell = '' } }
     'partial' { return @{ Text = '部分完成'; Level = 'warn'; Tell = '只完成一部分' } }
     'fail'    { return @{ Text = '沒做成'; Level = 'bad'; Tell = '沒有做成' } }
-    'edge'    { return @{ Text = '沒做成'; Level = 'bad'; Tell = '專用 Edge 沒開或沒有遊戲分頁，所以沒有執行' } }
+    'edge'    { return @{ Text = '沒做成'; Level = 'bad'; Tell = '專用瀏覽器沒開或沒有遊戲分頁，所以沒有執行' } }
     'paused'  { return @{ Text = '暫停略過'; Level = 'warn'; Tell = '排程暫停時略過了，要做的話請手動執行' } }
     'busy'    { return @{ Text = '沒做成'; Level = 'bad'; Tell = '排隊超過 90 分鐘，所以沒有執行' } }
     'killed'  { return @{ Text = '被停止'; Level = 'bad'; Tell = '10 分鐘沒有反應，被自動停止' } }
@@ -245,16 +245,20 @@ function New-DashRow([string]$key, [string]$state, [string]$level, [string]$note
 #   $tasks    ConvertTo-DashTask 的結果        $running  執行中的紀錄（路徑 -> 工作名稱）
 #   $edge     ok / notab / closed             $paused   排程是否暫停
 #   $acks     已標示處理過的提醒（key -> 1）  $importFile  匯入檔，可以不存在
-function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [string]$edge, [bool]$paused, $acks, [string]$importFile) {
+#   $past     看過去某一天：$now 傳那個遊戲日的最後一刻。只用那天的紀錄，不看排程與目前狀況，
+#             已處理的提醒也列出來，並逐輪列出秘銀巡邏
+function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [string]$edge, [bool]$paused, $acks, [string]$importFile, [bool]$past = $false) {
   $day = Get-GameDayStart $now
+  $ref = $now; $since = $day.AddDays(-1); $todayWord = '今日'
+  if ($past) { $ref = $day; $since = $day; $todayWord = '當天'; $tasks = @(); $running = @{} }
   $tasks = @($tasks | Where-Object { $_ })
   $import = Read-DashImport $importFile
   $runs = @()
   # 多讀前一天：每小時的巡邏與航海要看最近一次，不受 05:00 換日影響
   foreach ($f in (Get-ChildItem -Path $logDir -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
-    if ($f.LastWriteTime -lt $day.AddDays(-1)) { continue }
+    if ($f.LastWriteTime -lt $since) { continue }
     $r = Read-RunLog $f
-    if (-not $r -or $r.Start -gt $now) { continue }
+    if (-not $r -or $r.Start -gt $now -or $r.Start -lt $since) { continue }
     if ($import.Overlays.ContainsKey($r.File)) {
       $r = $r.Clone()
       $r.Status = $import.Overlays[$r.File]
@@ -265,12 +269,16 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
     }
     $runs += $r
   }
-  $runs += @($import.Runs | Where-Object { $_.Start -ge $day.AddDays(-1) -and $_.Start -le $now })
+  $runs += @($import.Runs | Where-Object { $_.Start -ge $since -and $_.Start -le $now })
   $runs = @($runs | Sort-Object { $_.Start })
   $rows = @()
   $att = New-Object System.Collections.ArrayList
   function Add-Att([string]$level, [string]$item, [string]$text, [string]$id, $run) {
-    if ($id -and $acks -and $acks.ContainsKey($id)) { return }
+    if ($id -and $acks -and $acks.ContainsKey($id)) {
+      if (-not $past) { return }
+      $text += '（已標示處理）'
+    }
+    if ($past) { $id = '' }
     [void]$att.Add(@{ Level = $level; Item = $item; Text = $text; Id = $id; Run = $run })
   }
   function Add-RunAtt($r, [string]$label) {
@@ -288,12 +296,13 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
     }
   }
 
-  # -- 系統 --
+  # -- 系統（過去的日子不適用） --
   $enabled = @($tasks | Where-Object { $_.Enabled })
-  if ($edge -eq 'closed') { Add-Att 'bad' '專用 Edge' '沒有開啟，排程到點也不會執行。請到「控制」分頁開啟並登入遊戲' '' $null }
-  elseif ($edge -eq 'notab') { Add-Att 'bad' '專用 Edge' '沒有遊戲分頁，排程到點也不會執行。請在裡面打開遊戲並登入' '' $null }
+  if ($past) { $edge = ''; $paused = $false; $import.Notes = @() }
+  if ($edge -eq 'closed') { Add-Att 'bad' "專用 $script:BrowserName" '沒有開啟，排程到點也不會執行。請到「控制」分頁開啟並登入遊戲' '' $null }
+  elseif ($edge -eq 'notab') { Add-Att 'bad' "專用 $script:BrowserName" '沒有遊戲分頁，排程到點也不會執行。請在裡面打開遊戲並登入' '' $null }
   if ($paused) { Add-Att 'warn' '排程' '目前暫停中，到點的項目會略過' '' $null }
-  if ($enabled.Count -eq 0) { Add-Att 'warn' '排程' '沒有啟用中的排程' '' $null }
+  if ($enabled.Count -eq 0 -and -not $past) { Add-Att 'warn' '排程' '沒有啟用中的排程' '' $null }
 
   foreach ($x in $import.Notes) {
     $lv = [string]$x.level
@@ -322,8 +331,8 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
     $due = @(Get-DashDue $tasks $key $day | Sort-Object)
     $next = $due | Where-Object { $_ -gt $now } | Select-Object -First 1
     $live = $mine | Where-Object { $running.ContainsKey($_.Path) } | Select-Object -Last 1
-    if ($live -and $live.Waiting) { $rows += New-DashRow $key '排隊中' 'wait' '等前面的工作做完' ((Format-DashTime $live.Start $now) + ' 開始排隊') $null; continue }
-    if ($live) { $rows += New-DashRow $key '執行中' 'wait' '' ((Format-DashTime $live.Start $now) + ' 開始') $null; continue }
+    if ($live -and $live.Waiting) { $rows += New-DashRow $key '排隊中' 'wait' '等前面的工作做完' ((Format-DashTime $live.Start $ref) + ' 開始排隊') $null; continue }
+    if ($live) { $rows += New-DashRow $key '執行中' 'wait' '' ((Format-DashTime $live.Start $ref) + ' 開始') $null; continue }
     # 做完過就算做完；之後再跑一次只會是「已無次數」
     $r = $mine | Where-Object { $_.Outcome -eq 'ok' } | Select-Object -Last 1
     if (-not $r) { $r = $mine | Where-Object { $_.Outcome -eq 'none' } | Select-Object -Last 1 }
@@ -331,14 +340,14 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
     if (-not $r) { $r = $mine | Select-Object -Last 1 }
     if ($key -eq 'spirit') {
       $seen = Get-SpiritSeen $runs $day
-      if ($seen) { $by = "$(Format-DashTime $seen.Run.Start $now) 的$(Get-DashLabel $seen.Run.Key)" }
+      if ($seen) { $by = "$(Format-DashTime $seen.Run.Start $ref) 的$(Get-DashLabel $seen.Run.Key)" }
       if ($seen -and $seen.Count -ge 60) {
         $done++
         $note = '60/60'
         if ($seen.Run.Key -ne 'spirit') { $note += "　由 $by 確認" }
         $show = $seen.Run
         if ($r) { $show = $r; foreach ($a in $r.Attention) { Add-Att 'warn' $label $a.Text "$($r.File)|$($a.Text)" $r } }
-        $rows += New-DashRow $key '完成' 'good' $note (Format-DashTime $seen.Run.Start $now) $show
+        $rows += New-DashRow $key '完成' 'good' $note (Format-DashTime $seen.Run.Start $ref) $show
         continue
       }
       if ($r -and @('ok', 'started') -contains $r.Outcome) {
@@ -350,7 +359,7 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
         } elseif (($now - $r.End).TotalMinutes -gt 35) {
           $state = '已開打，未確認'; $level = 'info'; $note = '還沒有項目看到打完的次數'
         }
-        $rows += New-DashRow $key $state $level $note (Format-DashTime $r.End $now) $r
+        $rows += New-DashRow $key $state $level $note (Format-DashTime $r.End $ref) $r
         Add-RunAtt $r $label
         continue
       }
@@ -361,25 +370,26 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
       $note = (@($r.Progress, $r.Note) | Where-Object { $_ }) -join '　'
       if ($r.Outcome -eq 'done' -and -not $note) { $note = '沒有狀態摘要，請看回報內容' }
       elseif (-not $note) { $note = $v.Tell }
-      $when = Format-DashTime $r.End $now
+      $when = Format-DashTime $r.End $ref
       if ($r.When) { $when = $r.When }
-      if ($next -and $v.Level -ne 'good') { $when += "，下次 $(Format-DashTime $next $now)" }
+      if ($next -and $v.Level -ne 'good') { $when += "，下次 $(Format-DashTime $next $ref)" }
       $rows += New-DashRow $key $v.Text $v.Level $note $when $r
       Add-RunAtt $r $label
       continue
     }
-    if ($next) { $rows += New-DashRow $key '等待中' 'wait' '' ('預定 ' + (Format-DashTime $next $now)) $null; continue }
+    if ($next) { $rows += New-DashRow $key '等待中' 'wait' '' ('預定 ' + (Format-DashTime $next $ref)) $null; continue }
     if ($due.Count -gt 0) {
       $at = $due[-1]
       if (($seqRunning -and $AllKeys -contains $base) -or ($now - $at).TotalMinutes -lt 5) {
-        $rows += New-DashRow $key '排隊中' 'wait' '等前面的工作做完' ('預定 ' + (Format-DashTime $at $now)) $null
+        $rows += New-DashRow $key '排隊中' 'wait' '等前面的工作做完' ('預定 ' + (Format-DashTime $at $ref)) $null
       } else {
-        $rows += New-DashRow $key '沒有執行' 'bad' '時間到了但沒有執行紀錄' ('預定 ' + (Format-DashTime $at $now)) $null
+        $rows += New-DashRow $key '沒有執行' 'bad' '時間到了但沒有執行紀錄' ('預定 ' + (Format-DashTime $at $ref)) $null
         if ($AllKeys -contains $base) { $missed += $label }
-        else { Add-Att 'bad' $label "預定 $(Format-DashTime $at $now)，但沒有執行（電腦可能睡眠或沒登入 Windows）" "missed|$key|$($day.ToString('yyyyMMdd'))" $null }
+        else { Add-Att 'bad' $label "預定 $(Format-DashTime $at $ref)，但沒有執行（電腦可能睡眠或沒登入 Windows）" "missed|$key|$($day.ToString('yyyyMMdd'))" $null }
       }
       continue
     }
+    if ($past) { $rows += New-DashRow $key '沒有紀錄' 'off' '那天沒有執行紀錄' '' $null; continue }
     $rows += New-DashRow $key '未排程' 'off' '這個遊戲日沒有排程' '' $null
   }
 
@@ -405,23 +415,25 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
     if ($s -and $s.mine) { $bits += [string]$s.mine }
     if ($s) {
       $p = ConvertTo-DashTime $s.protect
-      if ($p -and $p -gt $now) { $bits += "保護到 $(Format-DashTime $p $now)" } elseif ($p) { $bits += '保護已過期' }
+      if ($p -and $p -gt $ref) { $bits += "保護到 $(Format-DashTime $p $ref)" } elseif ($p) { $bits += '保護已過期' }
       $w = ConvertTo-DashTime $s.reward
-      if ($w) { $bits += "獎勵到 $(Format-DashTime $w $now)" }
+      if ($w) { $bits += "獎勵到 $(Format-DashTime $w $ref)" }
     }
     if ($bits.Count -eq 0) { if ($last.Note) { $bits += $last.Note } elseif ($v.Tell) { $bits += $v.Tell } else { $bits += '沒有狀態摘要，請看回報內容' } }
     $today = @($ended | Where-Object { $_.Start -ge $day })
     $bad = @($today | Where-Object { @('good', 'info') -notcontains (Get-OutcomeView $_).Level }).Count
-    if ($today.Count -gt 0) { $t = "今日 $($today.Count) 輪"; if ($bad -gt 0) { $t += "（$bad 輪沒做好）" }; $bits += $t }
-    $when = '上輪 ' + (Format-DashTime $last.Start $now)
+    if ($today.Count -gt 0) { $t = "$todayWord $($today.Count) 輪"; if ($bad -gt 0) { $t += "（$bad 輪沒做好）" }; $bits += $t }
+    $when = '上輪 ' + (Format-DashTime $last.Start $ref)
     if ($live) { $state = '執行中'; $level = 'wait' }
     $rows += New-DashRow 'mithril' $state $level ($bits -join '　') $when $last
-    Add-RunAtt $last (Get-DashLabel 'mithril')
+    if ($past) { foreach ($x in $ended) { Add-RunAtt $x "秘銀巡邏 $(Format-DashTime $x.Start $ref)" } }
+    else { Add-RunAtt $last (Get-DashLabel 'mithril') }
     if ($task -and -not $live -and -not $paused -and $running.Count -eq 0 -and ($now - $last.Start).TotalMinutes -gt ($task.Hours * 60 + 15) -and ($now - $task.Start).TotalMinutes -gt 15) {
-      Add-Att 'bad' (Get-DashLabel 'mithril') "上一輪是 $(Format-DashTime $last.Start $now)，之後沒有再執行（電腦可能睡眠或沒登入 Windows）" "stale|$($last.File)" $last
+      Add-Att 'bad' (Get-DashLabel 'mithril') "上一輪是 $(Format-DashTime $last.Start $ref)，之後沒有再執行（電腦可能睡眠或沒登入 Windows）" "stale|$($last.File)" $last
     }
-  } elseif ($live) { $rows += New-DashRow 'mithril' '執行中' 'wait' '' ((Format-DashTime $live.Start $now) + ' 開始') $null }
+  } elseif ($live) { $rows += New-DashRow 'mithril' '執行中' 'wait' '' ((Format-DashTime $live.Start $ref) + ' 開始') $null }
   elseif ($task) { $rows += New-DashRow 'mithril' '等待中' 'wait' '還沒有巡邏紀錄' '' $null }
+  elseif ($past) { $rows += New-DashRow 'mithril' '沒有紀錄' 'off' '那天沒有執行紀錄' '' $null }
   else { $rows += New-DashRow 'mithril' '未排程' 'off' '' '' $null }
 
   # -- 航海：巡邏或單獨執行時回報的最新船況 --
@@ -431,17 +443,69 @@ function Get-DashboardData([datetime]$now, [string]$logDir, $tasks, $running, [s
     $idle = 0; [void][int]::TryParse([string]$v.Status.idle, [ref]$idle)
     $note = "捕撈中 $($v.Status.ships) 艘"
     if ($idle -gt 0) { $note += "　閒置 $idle 艘" }
-    if ($back) { $note += "　$(Format-DashTime $back $now) 回港" }
+    if ($back) { $note += "　$(Format-DashTime $back $ref) 回港" }
     $state = '捕撈中'; $level = 'good'
-    if ($back -and $back -le $now) { $state = '已回港'; $level = 'wait' }
+    if ($back -and $back -le $ref) { $state = '已回港'; $level = 'wait' }
     elseif ($idle -gt 0 -or [string]$v.Status.ships -eq '0') { $state = '有船閒置'; $level = 'warn' }
-    $rows += New-DashRow 'voyage' $state $level $note ('檢核 ' + (Format-DashTime $v.End $now)) $v
-  } else { $rows += New-DashRow 'voyage' '還沒檢核' 'off' '下一輪秘銀巡邏會檢核' '' $null }
+    $rows += New-DashRow 'voyage' $state $level $note ('檢核 ' + (Format-DashTime $v.End $ref)) $v
+  } elseif ($past) { $rows += New-DashRow 'voyage' '沒有紀錄' 'off' '那天沒有檢核紀錄' '' $null }
+  else { $rows += New-DashRow 'voyage' '還沒檢核' 'off' '下一輪秘銀巡邏會檢核' '' $null }
   $vr = @($runs | Where-Object { $_.Key -eq 'voyage' -and $_.Start -ge $day -and -not $running.ContainsKey($_.Path) }) | Select-Object -Last 1
   if ($vr) { Add-RunAtt $vr (Get-DashLabel 'voyage') }
 
+  # -- 英靈戰役：秘銀巡邏收尾時體力夠就打，也可以單獨執行。合計今天打的次數，看最近一次的結果 --
+  $all = @($runs | Where-Object { $_.Key -eq 'campaign' -or ($_.Key -eq 'mithril' -and $_.Status -and $_.Status.stamina) })
+  $live = $all | Where-Object { $running.ContainsKey($_.Path) } | Select-Object -Last 1
+  $campDone = @($all | Where-Object { -not $running.ContainsKey($_.Path) })
+  $last = $campDone | Select-Object -Last 1
+  if ($live -and $live.Key -eq 'campaign') { $rows += New-DashRow 'campaign' '執行中' 'wait' '' ((Format-DashTime $live.Start $ref) + ' 開始') $null }
+  elseif ($last) {
+    $o = Get-OutcomeView $last
+    $state = $o.Text; $level = $o.Level
+    if ($last.Key -eq 'mithril') { $state = '完成'; $level = 'good'; if (@($last.Attention | Where-Object { $_.Item -eq (Get-DashLabel 'campaign') }).Count -gt 0) { $state = '沒做成'; $level = 'bad' } elseif ([string]$last.Status.sweeps -notmatch '^[1-9]') { $state = '不用打' } }
+    elseif ($last.Outcome -eq 'none') { $state = '不用打' }
+    $sum = 0
+    foreach ($x in $campDone) { $n = 0; if ($x.Start -ge $day -and $x.Status -and [int]::TryParse([string]$x.Status.sweeps, [ref]$n)) { $sum += $n } }
+    $bits = @("$todayWord 掃蕩 $sum 次")
+    if ($last.Status -and $last.Status.stamina) { $bits += "體力 $($last.Status.stamina)" }
+    if ($last.Status -and $null -ne $last.Status.left) { $bits += "收益次數剩 $($last.Status.left)" }
+    if ($last.Key -eq 'campaign') { if ($last.Note) { $bits += $last.Note } elseif ($o.Tell) { $bits += $o.Tell } }
+    $rows += New-DashRow 'campaign' $state $level ($bits -join '　') ('檢查 ' + (Format-DashTime $last.End $ref)) $last
+    # 巡邏的提醒已經在秘銀巡邏那段列過
+    if ($past) { foreach ($x in $campDone) { if ($x.Key -eq 'campaign') { Add-RunAtt $x (Get-DashLabel 'campaign') } } }
+    elseif ($last.Key -eq 'campaign') { Add-RunAtt $last (Get-DashLabel 'campaign') }
+  }
+  elseif ($past) { $rows += New-DashRow 'campaign' '沒有紀錄' 'off' '那天沒有執行紀錄' '' $null }
+  else { $rows += New-DashRow 'campaign' '還沒檢查' 'off' '有設定關卡的話，下一輪秘銀巡邏會檢查體力' '' $null }
+
+  # -- 過去的日子：逐輪列出秘銀巡邏，點了可以看那一輪的回報 --
+  if ($past) {
+    foreach ($x in $ended) {
+      $o = Get-OutcomeView $x
+      $text = $x.Note
+      if (-not $text) { $text = $o.Tell }
+      if (-not $text) { $text = '沒有狀態摘要，請看回報內容' }
+      $row = New-DashRow "mithril#$($x.Start.ToString('MMddHHmm'))" $o.Text $o.Level $text (Format-DashTime $x.Start $ref) $x
+      $row.Label = '　└ 巡邏 ' + $x.Start.ToString('HH:mm')
+      $rows += $row
+    }
+  }
+
   $sorted = @($att | Where-Object { $_.Level -eq 'bad' }) + @($att | Where-Object { $_.Level -ne 'bad' })
   return @{ Day = $day; Done = $done; Total = $DashDaily.Count; Rows = $rows; Attention = $sorted }
+}
+
+# 有紀錄的遊戲日，新的在前，第一個一定是今天。只看檔名，不讀內容。
+function Get-DashDays([datetime]$now, [string]$logDir, [string]$importFile) {
+  $today = Get-GameDayStart $now
+  $seen = @{ $today = 1 }
+  foreach ($f in (Get-ChildItem -Path $logDir -Filter '*.log' -File -ErrorAction SilentlyContinue)) {
+    if ($f.BaseName -notmatch '^(\d{8}-\d{6})-') { continue }
+    $d = [datetime]::MinValue
+    if ([datetime]::TryParseExact($Matches[1], 'yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$d)) { $seen[(Get-GameDayStart $d)] = 1 }
+  }
+  foreach ($r in (Read-DashImport $importFile).Runs) { $seen[(Get-GameDayStart $r.Start)] = 1 }
+  return @($seen.Keys | Where-Object { $_ -le $today } | Sort-Object -Descending)
 }
 
 # ---- 已標示處理過的提醒（保留 14 天） ----

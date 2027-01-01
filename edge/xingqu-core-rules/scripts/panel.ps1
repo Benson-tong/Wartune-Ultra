@@ -51,6 +51,7 @@ $Items = [ordered]@{
   'spirit'    = @{ Label = '英靈島自動戰鬥';   Prompt = (New-ModePrompt 'xingqu-mode-spirit-island' '英靈島自動戰鬥（每日一輪 60/60）') }
   'defend'    = @{ Label = '保衛英靈島';       Prompt = (New-ModePrompt 'xingqu-mode-defend-island' '保衛英靈島（今天的配額）') }
   'voyage'    = @{ Label = '航海奇遇';         Prompt = (New-ModePrompt 'xingqu-mode-voyage' '航海奇遇（派五艘船出海，只用免費）') }
+  'campaign'  = @{ Label = '英靈戰役';         Prompt = (New-ModePrompt 'xingqu-mode-hero-campaign' '英靈戰役（依設定的神殿與關卡掃蕩，把現有體力打完）') }
   'worldboss' = @{ Label = '世界BOSS';         Prompt = (New-ModePrompt 'xingqu-mode-world-boss' '世界BOSS（目前這一場或即將開始的一場）') }
 }
 $ChainName = 'mithril-patrol'   # 舊版巡邏鏈的工作名稱，只用來顯示名稱
@@ -62,6 +63,11 @@ $Presets = @(
   @{ Key = 'worldboss'; Time = '11:26' },
   @{ Key = 'worldboss'; Time = '20:56' }
 )
+
+# 專用瀏覽器（Edge 或 Chrome，在設定裡選）
+. (Join-Path $Scripts 'browser.ps1')
+$script:BrowserKey = Get-XqBrowserKey
+$script:BrowserName = $XqBrowsers[$script:BrowserKey].Name
 
 # 儀表板的資料（讀紀錄、判斷狀況）
 . (Join-Path $Scripts 'dashboard.ps1')
@@ -320,7 +326,7 @@ $lblEnv = New-StatusLabel
 Add-Row $tEnv $lblEnv 'Absolute' (Px 32)
 $fEnv = New-Flow
 $fEnv.WrapContents = $false
-$btnEdge = New-Button '開啟專用 Edge' 120
+$btnBrowser = New-Button "開啟專用 $script:BrowserName" 120
 $btnCheck = New-Button '檢查環境' 100
 # Gear-only settings button (Segoe UI Symbol has the gear glyph)
 $btnSettings = New-Object System.Windows.Forms.Button
@@ -329,8 +335,8 @@ $btnSettings.Font = New-Object System.Drawing.Font('Segoe UI Symbol', 13)
 $btnSettings.Size = New-Object System.Drawing.Size((Px 38), (Px 34))
 $btnSettings.Margin = New-Object System.Windows.Forms.Padding((Px 3))
 $tip = New-Object System.Windows.Forms.ToolTip
-$tip.SetToolTip($btnSettings, '設定（角色名稱、伺服器、英靈競技許可名單）')
-$fEnv.Controls.AddRange(@($btnEdge, $btnCheck, $btnSettings))
+$tip.SetToolTip($btnSettings, '設定（專用瀏覽器、角色名稱、伺服器、英靈競技許可名單、英靈戰役關卡、模型）')
+$fEnv.Controls.AddRange(@($btnBrowser, $btnCheck, $btnSettings))
 Add-Row $tEnv $fEnv 'Percent' 100
 $grpEnv.Controls.Add($tEnv)
 Add-Row $left $grpEnv 'Absolute' (Px 120)
@@ -483,15 +489,25 @@ Add-Row $right $grpLogs 'Percent' 58
 $dash = New-Table 1 2
 $dash.Padding = New-Object System.Windows.Forms.Padding((Px 6))
 $pageDash.Controls.Add($dash)
-$tDashTop = New-Table 2 1
+$tDashTop = New-Table 5 1
 [void]$tDashTop.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
-[void]$tDashTop.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+foreach ($i in 1..4) { [void]$tDashTop.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize'))) }
 [void]$tDashTop.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
 $lblDash = New-StatusLabel
 $lblDash.Font = New-Object System.Drawing.Font('Microsoft JhengHei UI', 12, [System.Drawing.FontStyle]::Bold)
 $btnDashRefresh = New-Button '重新整理' 90
 $tDashTop.Controls.Add($lblDash, 0, 0)
-$tDashTop.Controls.Add($btnDashRefresh, 1, 0)
+$btnDayPrev = New-Button '◀ 前一天' 90
+$btnDayNext = New-Button '後一天 ▶' 90
+$cbDay = New-Object System.Windows.Forms.ComboBox
+$cbDay.DropDownStyle = 'DropDownList'
+$cbDay.Width = Px 130
+$cbDay.Margin = New-Object System.Windows.Forms.Padding((Px 3), (Px 7), (Px 3), (Px 3))
+$tip.SetToolTip($cbDay, '選日期看過去的紀錄（紀錄保留 14 天，05:00 換日）')
+$tDashTop.Controls.Add($btnDayPrev, 1, 0)
+$tDashTop.Controls.Add($cbDay, 2, 0)
+$tDashTop.Controls.Add($btnDayNext, 3, 0)
+$tDashTop.Controls.Add($btnDashRefresh, 4, 0)
 Add-Row $dash $tDashTop 'Absolute' (Px 44)
 $dashBody = New-Table 2 1
 [void]$dashBody.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 64)))
@@ -567,20 +583,27 @@ $script:EdgeState = 'ok'   # 第一次檢查前不誤報
 $script:DashTasks = @()
 function Update-Env {
   $tabs = $null
+  $want = $XqBrowsers[$script:BrowserKey].Name
   try { $tabs = Invoke-RestMethod 'http://127.0.0.1:9222/json/list' -TimeoutSec 2 } catch { $tabs = $null }
   if ($null -eq $tabs) {
+    $script:BrowserName = $want
     $script:EdgeState = 'closed'
-    Set-Status $lblEnv ('● 專用 Edge 沒有開啟（按右邊「開啟專用 Edge」）') ([System.Drawing.Color]::Firebrick)
+    Set-Status $lblEnv ("● 專用 $want 沒有開啟（按下面「開啟專用 $want」）") ([System.Drawing.Color]::Firebrick)
     return
   }
+  # 顯示實際開著的那一個；和設定不同時提醒可以切換（兩個都能正常執行）
+  $open = Get-XqOpenBrowser
+  if ($open) { $script:BrowserName = $XqBrowsers[$open].Name }
+  $now = $script:BrowserName
   $game = @($tabs | Where-Object { $_.type -eq 'page' -and ([string]$_.url) -like '*wan.com*' })
   if ($game.Count -gt 0) {
     $script:EdgeState = 'ok'
-    Set-Status $lblEnv ('● 專用 Edge 已開啟，遊戲分頁正常') ([System.Drawing.Color]::ForestGreen)
+    Set-Status $lblEnv ("● 專用 $now 已開啟，遊戲分頁正常") ([System.Drawing.Color]::ForestGreen)
   } else {
     $script:EdgeState = 'notab'
-    Set-Status $lblEnv ('● 專用 Edge 已開啟，但沒有遊戲分頁（請在裡面打開遊戲並登入）') ([System.Drawing.Color]::DarkOrange)
+    Set-Status $lblEnv ("● 專用 $now 已開啟，但沒有遊戲分頁（請在裡面打開遊戲並登入）") ([System.Drawing.Color]::DarkOrange)
   }
+  if ($open -and $open -ne $script:BrowserKey) { Set-Status $lblEnv ("● 開著的是 $now，設定是 $want（按下面切換）") ([System.Drawing.Color]::DarkOrange) }
 }
 
 function Update-Pause {
@@ -713,6 +736,8 @@ $ImportFile = Join-Path $StateDir 'dashboard-import.json'   # 選填：從別處
 $script:DashData = $null
 $script:DashSig = $null
 $script:DashFilling = $false
+$script:DashDay = $null    # 正在看的過去遊戲日；$null 是今天
+$script:DashDays = @()
 # 符號＋文字＋顏色一起標示，不只靠顏色分辨
 $DashMark = @{ good = '✔'; info = '●'; wait = '…'; warn = '▲'; bad = '✖'; off = '－' }
 $DashColor = @{
@@ -720,25 +745,70 @@ $DashColor = @{
   wait = [System.Drawing.Color]::FromArgb(70, 70, 70);   warn = [System.Drawing.Color]::FromArgb(160, 85, 0)
   bad  = [System.Drawing.Color]::FromArgb(180, 25, 25);  off  = [System.Drawing.Color]::Gray
 }
+# 日期選單：第一個是今天。清單有變才重填；正在看的日子已被清掉就回到今天
+function Update-DashDays {
+  $days = @(Get-DashDays (Get-Date) $LogDir $ImportFile)
+  if ((@($days | ForEach-Object { $_.Ticks }) -join ',') -ne (@($script:DashDays | ForEach-Object { $_.Ticks }) -join ',')) {
+    $script:DashDays = $days
+    $script:DashFilling = $true
+    $cbDay.BeginUpdate(); $cbDay.Items.Clear()
+    for ($i = 0; $i -lt $days.Count; $i++) {
+      $t = $days[$i].ToString('MM-dd')
+      if ($i -eq 0) { $t += '（今天）' }
+      [void]$cbDay.Items.Add($t)
+    }
+    $cbDay.EndUpdate()
+    $script:DashFilling = $false
+  }
+  $at = 0
+  if ($null -ne $script:DashDay) { $at = [Array]::IndexOf($script:DashDays, $script:DashDay) }
+  if ($at -le 0) { $at = 0; $script:DashDay = $null }
+  if ($cbDay.SelectedIndex -ne $at) { $script:DashFilling = $true; $cbDay.SelectedIndex = $at; $script:DashFilling = $false }
+  $btnDayPrev.Enabled = ($at -lt $script:DashDays.Count - 1)
+  $btnDayNext.Enabled = ($at -gt 0)
+}
+function Select-DashDay([int]$index) {
+  if ($index -lt 0 -or $index -ge $script:DashDays.Count) { return }
+  $script:DashDay = $null
+  if ($index -gt 0) { $script:DashDay = $script:DashDays[$index] }
+  $lvAtt.SelectedItems.Clear(); $lvDay.SelectedItems.Clear()
+  $txtReport.Text = ''
+  Update-Dash
+}
 function Update-Dash {
   $running = @{}
   foreach ($r in @(Get-Runs)) { $running[[string]$r.log] = [string]$r.name }
+  $old = $null
   try {
-    $d = Get-DashboardData (Get-Date) $LogDir $script:DashTasks $running $script:EdgeState ($null -ne (Get-PauseState)) (Get-DashAcks $AckFile) $ImportFile
+    Update-DashDays
+    $acks = Get-DashAcks $AckFile
+    $d = Get-DashboardData (Get-Date) $LogDir $script:DashTasks $running $script:EdgeState ($null -ne (Get-PauseState)) $acks $ImportFile
+    if ($null -ne $script:DashDay) { $old = Get-DashboardData $script:DashDay.AddDays(1).AddSeconds(-1) $LogDir @() @{} '' $false $acks $ImportFile $true }
   } catch {
     Set-Status $lblDash "儀表板讀取失敗：$($_.Exception.Message)" $DashColor.bad
     return
   }
-  $script:DashData = $d
   $n = $d.Attention.Count
   $title = '儀表板'
   if ($n -gt 0) { $title = "儀表板（$n）" }
   if ($pageDash.Text -ne $title) { $pageDash.Text = $title }
+  # 分頁標題一直是今天的件數；下面的內容是選到的那一天
+  $attTitle = '需要注意'; $dayTitle = '今日各項（05:00 換日）'; $none = '目前沒有需要注意的事'
+  if ($old) {
+    $d = $old
+    $n = $d.Attention.Count
+    $md = $d.Day.ToString('MM-dd')
+    $attTitle = "$md 當天的提醒"; $dayTitle = "$md 各項（05:00 換日）"; $none = '那天沒有提醒'
+  }
+  if ($grpAtt.Text -ne $attTitle) { $grpAtt.Text = $attTitle }
+  if ($grpDay.Text -ne $dayTitle) { $grpDay.Text = $dayTitle }
+  $script:DashData = $d
   $head = '{0} 遊戲日　已完成 {1}／{2}　' -f $d.Day.ToString('MM-dd'), $d.Done, $d.Total
-  if ($n -eq 0) { Set-Status $lblDash ($head + '✔ 沒有需要注意的事') $DashColor.good }
+  if ($old) { Set-Status $lblDash ($head + "過去紀錄，$n 則提醒") $DashColor.info }
+  elseif ($n -eq 0) { Set-Status $lblDash ($head + '✔ 沒有需要注意的事') $DashColor.good }
   elseif ($d.Attention[0].Level -eq 'bad') { Set-Status $lblDash ($head + "✖ 有 $n 件需要注意") $DashColor.bad }
   else { Set-Status $lblDash ($head + "▲ 有 $n 件需要注意") $DashColor.warn }
-  $sig = (@($d.Attention | ForEach-Object { $_.Level, $_.Item, $_.Text, $_.Id -join '|' }) + '##' +
+  $sig = $d.Day.ToString('yyyyMMdd') + '#' + (@($d.Attention | ForEach-Object { $_.Level, $_.Item, $_.Text, $_.Id -join '|' }) + '##' +
           @($d.Rows | ForEach-Object { $_.Key, $_.State, $_.Level, $_.Note, $_.When -join '|' })) -join "`n"
   if ($sig -eq $script:DashSig) { return }
   $script:DashSig = $sig
@@ -759,7 +829,7 @@ function Update-Dash {
   }
   if ($n -eq 0) {
     $it = New-Object System.Windows.Forms.ListViewItem('✔ 沒有')
-    [void]$it.SubItems.Add('目前沒有需要注意的事')
+    [void]$it.SubItems.Add($none)
     $it.ForeColor = $DashColor.good
     [void]$lvAtt.Items.Add($it)
   }
@@ -795,14 +865,20 @@ function Show-DashReport([string]$title, [string]$note, $run) {
 
 # ---------------- 設定（選填） ----------------
 $SettingsFile = Join-Path $env:USERPROFILE 'xingqu\config\settings.json'
+$CampaignTemples = @('風暴神殿', '裏斯神廟')   # 英靈戰役的兩個神殿，各 56 關
 function Get-Settings {
-  $o = @{ character = ''; server = ''; heroAllowList = @(); mithrilModel = 'sonnet'; defaultModel = 'default' }
+  $o = @{ browser = 'edge'; character = ''; server = ''; heroAllowList = @(); campaignTemple = ''; campaignStage = 0; campaignStamina = 90; mithrilModel = 'sonnet'; defaultModel = 'default' }
   if (Test-Path $SettingsFile) {
     try {
       $j = Get-Content -Raw -Encoding UTF8 $SettingsFile | ConvertFrom-Json
+      if ($j.browser -and $XqBrowsers.Contains([string]$j.browser)) { $o.browser = ([string]$j.browser).ToLower() }
       if ($j.character) { $o.character = [string]$j.character }
       if ($j.server) { $o.server = [string]$j.server }
       if ($j.heroAllowList) { $o.heroAllowList = @($j.heroAllowList | ForEach-Object { [string]$_ } | Where-Object { $_ }) }
+      if ($CampaignTemples -contains [string]$j.campaignTemple) { $o.campaignTemple = [string]$j.campaignTemple }
+      $n = 0
+      if ([int]::TryParse([string]$j.campaignStage, [ref]$n) -and $n -ge 1 -and $n -le 56) { $o.campaignStage = $n }
+      if ([int]::TryParse([string]$j.campaignStamina, [ref]$n) -and $n -ge 1 -and $n -le 200) { $o.campaignStamina = $n }
       if ($j.mithrilModel) { $o.mithrilModel = [string]$j.mithrilModel }
       if ($j.defaultModel) { $o.defaultModel = [string]$j.defaultModel }
     } catch {}
@@ -811,7 +887,7 @@ function Get-Settings {
 }
 function Save-Settings($o) {
   New-Item -ItemType Directory -Force -Path (Split-Path $SettingsFile) | Out-Null
-  $obj = [ordered]@{ character = $o.character; server = $o.server; heroAllowList = @($o.heroAllowList); mithrilModel = $o.mithrilModel; defaultModel = $o.defaultModel }
+  $obj = [ordered]@{ browser = $o.browser; character = $o.character; server = $o.server; heroAllowList = @($o.heroAllowList); campaignTemple = $o.campaignTemple; campaignStage = $o.campaignStage; campaignStamina = $o.campaignStamina; mithrilModel = $o.mithrilModel; defaultModel = $o.defaultModel }
   [IO.File]::WriteAllText($SettingsFile, ($obj | ConvertTo-Json -Depth 3), (New-Object Text.UTF8Encoding($false)))
 }
 function Show-SettingsDialog {
@@ -824,8 +900,8 @@ function Show-SettingsDialog {
   $d.MaximizeBox = $false
   $d.MinimizeBox = $false
   $d.StartPosition = 'CenterParent'
-  $d.ClientSize = New-Object System.Drawing.Size((Px 560), (Px 600))
-  $t = New-Table 1 14
+  $d.ClientSize = New-Object System.Drawing.Size((Px 560), (Px 740))
+  $t = New-Table 1 20
   $t.Padding = New-Object System.Windows.Forms.Padding((Px 14))
   $d.Controls.Add($t)
   function New-Lbl([string]$text, [bool]$hint = $false) {
@@ -837,10 +913,39 @@ function Show-SettingsDialog {
     else { $l.Font = $fontBold }
     return $l
   }
+  $cbBrowser = New-Object System.Windows.Forms.ComboBox
+  $cbBrowser.DropDownStyle = 'DropDownList'
+  $cbBrowser.Dock = 'Fill'
+  foreach ($k in $XqBrowsers.Keys) {
+    $text = $XqBrowsers[$k].Name
+    if (-not (Get-XqBrowserExe $k)) { $text += '（這台電腦沒有安裝）' }
+    [void]$cbBrowser.Items.Add($text)
+  }
+  $cbBrowser.SelectedIndex = [array]::IndexOf(@($XqBrowsers.Keys), $s.browser)
   $tbChar = New-Object System.Windows.Forms.TextBox; $tbChar.Dock = 'Fill'; $tbChar.Text = $s.character
   $tbServer = New-Object System.Windows.Forms.TextBox; $tbServer.Dock = 'Fill'; $tbServer.Text = $s.server
   $tbAllow = New-Object System.Windows.Forms.TextBox; $tbAllow.Dock = 'Fill'; $tbAllow.Multiline = $true; $tbAllow.ScrollBars = 'Vertical'
   $tbAllow.Text = (@($s.heroAllowList) -join "`r`n")
+  # 英靈戰役：神殿、關卡、每次體力排在同一列
+  $fCamp = New-Object System.Windows.Forms.FlowLayoutPanel
+  $fCamp.Dock = 'Fill'; $fCamp.WrapContents = $false; $fCamp.Margin = New-Object System.Windows.Forms.Padding(0)
+  $cbTemple = New-Object System.Windows.Forms.ComboBox
+  $cbTemple.DropDownStyle = 'DropDownList'; $cbTemple.Width = Px 150
+  foreach ($x in @('（不設定）') + $CampaignTemples) { [void]$cbTemple.Items.Add($x) }
+  $cbTemple.SelectedIndex = [array]::IndexOf($CampaignTemples, $s.campaignTemple) + 1
+  function New-Num([int]$min, [int]$max, [int]$value) {
+    $n = New-Object System.Windows.Forms.NumericUpDown
+    $n.Minimum = $min; $n.Maximum = $max; $n.Value = [Math]::Max($min, [Math]::Min($max, $value)); $n.Width = Px 60
+    return $n
+  }
+  function New-Word([string]$text) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $text; $l.AutoSize = $true; $l.Margin = New-Object System.Windows.Forms.Padding((Px 6), (Px 7), 0, 0)
+    return $l
+  }
+  $numStage = New-Num 1 56 $s.campaignStage
+  $numStam = New-Num 1 200 $s.campaignStamina
+  $fCamp.Controls.AddRange(@($cbTemple, (New-Word '第'), $numStage, (New-Word '關，每次體力'), $numStam))
   # 模型：顯示文字 -> claude --model 的值（default = 不指定，用帳號預設）
   $ModelChoices = [ordered]@{ '預設（帳號預設模型）' = 'default'; 'Sonnet（較省）' = 'sonnet'; 'Opus（較強、較耗用量）' = 'opus'; 'Haiku（最省，可能不夠穩）' = 'haiku' }
   function New-ModelBox([string]$value) {
@@ -855,6 +960,9 @@ function Show-SettingsDialog {
   }
   $cbMithril = New-ModelBox $s.mithrilModel
   $cbDefault = New-ModelBox $s.defaultModel
+  Add-Row $t (New-Lbl '專用瀏覽器') 'Absolute' (Px 28)
+  Add-Row $t $cbBrowser 'Absolute' (Px 32)
+  Add-Row $t (New-Lbl '和平常用的視窗分開，第一次要登入遊戲。一次只開一個；儲存後按「開啟專用…」切換。' $true) 'Absolute' (Px 26)
   Add-Row $t (New-Lbl '角色名稱') 'Absolute' (Px 28)
   Add-Row $t $tbChar 'Absolute' (Px 32)
   Add-Row $t (New-Lbl '秘銀礦場斷線時用來核對並自動重新登入、在房間裡找自己的礦。沒填：斷線會停下回報。' $true) 'Absolute' (Px 40)
@@ -864,6 +972,9 @@ function Show-SettingsDialog {
   Add-Row $t (New-Lbl '英靈競技許可名單（一行一位，依優先順序）') 'Absolute' (Px 28)
   Add-Row $t $tbAllow 'Percent' 100
   Add-Row $t (New-Lbl '戰力略高於你時仍允許挑戰的玩家，名字要完全一致。沒填：只打戰力比你低的對手。' $true) 'Absolute' (Px 40)
+  Add-Row $t (New-Lbl '英靈戰役') 'Absolute' (Px 28)
+  Add-Row $t $fCamp 'Absolute' (Px 36)
+  Add-Row $t (New-Lbl '只掃蕩已通關的關卡，次數不夠用討伐令補，不花鑽石。秘銀巡邏後體力夠就打。' $true) 'Absolute' (Px 26)
   Add-Row $t (New-Lbl '秘銀巡邏使用的模型') 'Absolute' (Px 28)
   Add-Row $t $cbMithril 'Absolute' (Px 32)
   Add-Row $t (New-Lbl '其他項目使用的模型') 'Absolute' (Px 28)
@@ -878,16 +989,28 @@ function Show-SettingsDialog {
   $d.CancelButton = $btnCancel
   $btnCancel.Add_Click({ $d.Close() })
   $btnSave.Add_Click({
+    $pick = @($XqBrowsers.Keys)[$cbBrowser.SelectedIndex]
+    if ($pick -ne $s.browser -and -not (Get-XqBrowserExe $pick)) { Show-Error "這台電腦沒有安裝 $($XqBrowsers[$pick].Name)，請先安裝或選另一個。"; return }
     $o = @{
+      browser       = $pick
       character     = $tbChar.Text.Trim()
       server        = $tbServer.Text.Trim()
       heroAllowList = @($tbAllow.Lines | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+      campaignTemple  = ''
+      campaignStage   = 0
+      campaignStamina = [int]$numStam.Value
       mithrilModel  = @($ModelChoices.Values)[$cbMithril.SelectedIndex]
       defaultModel  = @($ModelChoices.Values)[$cbDefault.SelectedIndex]
     }
+    if ($cbTemple.SelectedIndex -gt 0) { $o.campaignTemple = $CampaignTemples[$cbTemple.SelectedIndex - 1]; $o.campaignStage = [int]$numStage.Value }
     try {
       Save-Settings $o
-      [void][System.Windows.Forms.MessageBox]::Show('已儲存設定。', '星曲控制面板', 'OK', 'Information')
+      $script:BrowserKey = $pick
+      $btnBrowser.Text = "開啟專用 $($XqBrowsers[$pick].Name)"
+      Update-Env
+      $done = '已儲存設定。'
+      if ($pick -ne $s.browser) { $done += "`n要換成 $($XqBrowsers[$pick].Name)，請按「開啟專用 $($XqBrowsers[$pick].Name)」，並在新視窗登入遊戲。" }
+      [void][System.Windows.Forms.MessageBox]::Show($done, '星曲控制面板', 'OK', 'Information')
       $d.Close()
     } catch { Show-Error "儲存失敗：$($_.Exception.Message)" }
   })
@@ -983,17 +1106,23 @@ $btnDelete.Add_Click({
   Update-Tasks
 })
 
-$btnEdge.Add_Click({
+$btnBrowser.Add_Click({
   $a = @()
-  $up = $false
-  try { Invoke-RestMethod 'http://127.0.0.1:9222/json/version' -TimeoutSec 2 | Out-Null; $up = $true } catch {}
-  if ($up) {
-    if (-not (Confirm-Box "專用 Edge 已經開著。`n要關掉重開嗎？（重開才會套用最大化視窗與自動放大；正在執行的工作會中斷，遊戲需要重新進入）")) { return }
+  $want = $XqBrowsers[$script:BrowserKey].Name
+  if (-not (Get-XqBrowserExe $script:BrowserKey)) { Show-Error "這台電腦沒有安裝 $want，請先安裝，或到設定改選另一個瀏覽器。"; return }
+  $open = Get-XqOpenBrowser
+  if ($open -and $open -ne $script:BrowserKey) {
+    $now = $XqBrowsers[$open].Name
+    if (-not (Confirm-Box "目前開著的是專用 $now。`n要關掉它，改開專用 $want 嗎？（正在執行的工作會中斷；第一次用 $want 要重新登入遊戲，兩邊的登入各自保存）")) { return }
+    Stop-AllRuns
+    $a += '-Restart'
+  } elseif ($open) {
+    if (-not (Confirm-Box "專用 $want 已經開著。`n要關掉重開嗎？（重開才會套用最大化視窗與自動放大；正在執行的工作會中斷，遊戲需要重新進入）")) { return }
     Stop-AllRuns
     $a += '-Restart'
   }
-  Start-Hidden 'start-edge.ps1' $a
-  [void][System.Windows.Forms.MessageBox]::Show("已開啟專用 Edge。`n第一次使用請在那個視窗登入遊戲並進入角色；之後不要關掉它。", '星曲控制面板', 'OK', 'Information')
+  Start-Hidden 'start-browser.ps1' $a
+  [void][System.Windows.Forms.MessageBox]::Show("正在開啟專用 $want。`n第一次使用請在那個視窗登入遊戲並進入角色；之後不要關掉它。", '星曲控制面板', 'OK', 'Information')
 })
 
 $btnCheck.Add_Click({
@@ -1019,9 +1148,9 @@ $btnCheck.Add_Click({
   else { $msg += '• 未設定角色名稱（選填；秘銀礦場斷線會停下回報）' }
   $tabs = $null
   try { $tabs = Invoke-RestMethod 'http://127.0.0.1:9222/json/list' -TimeoutSec 2 } catch {}
-  if ($null -eq $tabs) { $msg += '✗ 專用 Edge 沒有開啟' }
-  elseif (@($tabs | Where-Object { ([string]$_.url) -like '*wan.com*' }).Count -gt 0) { $msg += '✓ 專用 Edge 已開啟，有遊戲分頁' }
-  else { $msg += '△ 專用 Edge 已開啟，但沒有遊戲分頁' }
+  if ($null -eq $tabs) { $msg += "✗ 專用 $($XqBrowsers[$script:BrowserKey].Name) 沒有開啟" }
+  elseif (@($tabs | Where-Object { ([string]$_.url) -like '*wan.com*' }).Count -gt 0) { $msg += "✓ 專用 $($XqBrowsers[(Get-XqOpenBrowser)].Name) 已開啟，有遊戲分頁" }
+  else { $msg += "△ 專用 $($XqBrowsers[(Get-XqOpenBrowser)].Name) 已開啟，但沒有遊戲分頁" }
   $form.Cursor = [System.Windows.Forms.Cursors]::Default
   [void][System.Windows.Forms.MessageBox]::Show(($msg -join "`n"), '星曲控制面板：環境檢查', 'OK', 'Information')
 })
@@ -1029,6 +1158,9 @@ $btnCheck.Add_Click({
 $btnRefresh.Add_Click({ Update-Tasks; Update-Runs; Update-Pause })
 $btnDashRefresh.Add_Click({ Update-Env; Update-Tasks; Update-Dash })
 $tabs.Add_SelectedIndexChanged({ if ($tabs.SelectedTab -eq $pageDash) { Update-Dash } })
+$cbDay.Add_SelectedIndexChanged({ if (-not $script:DashFilling) { Select-DashDay $cbDay.SelectedIndex } })
+$btnDayPrev.Add_Click({ Select-DashDay ($cbDay.SelectedIndex + 1) })
+$btnDayNext.Add_Click({ Select-DashDay ($cbDay.SelectedIndex - 1) })
 $lvAtt.Add_SelectedIndexChanged({
   if ($script:DashFilling -or $lvAtt.SelectedItems.Count -eq 0) { return }
   $a = $lvAtt.SelectedItems[0].Tag
